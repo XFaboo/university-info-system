@@ -1,62 +1,170 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import DateField from './DateField';
+import { formatDate, pluralizeStudents } from './format';
 import './App.css';
 
-function App() {
-  const [filters, setFilters] = useState({
-    enrollment_date: '',
-    current_departments: [],
-    current_programs: [],
-    courses: [],
-    citizenship: '',
-    education_types: [],
-    admission_bases: [],
-    start_date: '',
-    end_date: '',
-    statuses: [],
-    in_academic: false,
-    expulsion_reasons: []
-  });
+const API_URL = 'http://localhost:8000/api';
 
+// Пустые фильтры: с них начинаем и к ним возвращаемся при сбросе
+const EMPTY_FILTERS = {
+  enrollment_date: '',
+  current_departments: [],
+  current_programs: [],
+  courses: [],
+  citizenship: '',
+  education_types: [],
+  admission_bases: [],
+  start_date: '',
+  end_date: '',
+  statuses: [],
+  expulsion_reasons: []
+};
+
+const COURSES = [1, 2, 3, 4, 5, 6].map(course => ({ value: String(course), label: String(course) }));
+
+const EDUCATION_TYPES = [
+  { value: 'budget', label: 'Бюджет' },
+  { value: 'contract', label: 'Контракт' }
+];
+
+const ADMISSION_BASES = [
+  { value: 'general', label: 'Общий конкурс' },
+  { value: 'target', label: 'Целевое' },
+  { value: 'quota', label: 'Квота' }
+];
+
+const STATUSES = [
+  { value: 'active', label: 'Обучается' },
+  { value: 'academic', label: 'В академе' },
+  { value: 'graduated', label: 'Выпускник' },
+  { value: 'expelled', label: 'Отчислен' }
+];
+
+const EXPULSION_REASONS = [
+  { value: 'own_desire', label: 'По собственному желанию' },
+  { value: 'transfer', label: 'По переводу' },
+  { value: 'academic_failure', label: 'За неуспеваемость' }
+];
+
+// Если ответа нет совсем, значит, бэкенд не запущен или недоступен
+const getErrorText = (err, text) =>
+  err.response ? text : 'Нет связи с сервером. Проверьте, что бэкенд запущен, и обновите страницу.';
+
+// Группа галочек. inline = true выводит их в строку
+function CheckboxGroup({ title, name, options, selected, onChange, inline = false }) {
+  return (
+    <fieldset className="filter-group">
+      <legend>{title}</legend>
+      <div className={inline ? 'options options-inline' : 'options'}>
+        {options.map(option => (
+          <label key={option.value} className="option">
+            <input
+              type="checkbox"
+              name={name}
+              value={option.value}
+              checked={selected.includes(option.value)}
+              onChange={onChange}
+            />
+            <span>{option.label}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function App() {
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [students, setStudents] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [programs, setPrograms] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [citizenships, setCitizenships] = useState([]);
+  const [enrollmentDates, setEnrollmentDates] = useState({});
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Загрузка кафедр
+  // Загрузка кафедр, стран и дат зачисления при открытии страницы
   useEffect(() => {
-    const loadDepartments = async () => {
+    const loadLists = async () => {
       try {
-        const response = await axios.get('http://localhost:8000/api/departments/');
-        setDepartments(response.data);
+        const [departmentsResponse, citizenshipsResponse, datesResponse] = await Promise.all([
+          axios.get(`${API_URL}/departments/`),
+          axios.get(`${API_URL}/citizenships/`),
+          axios.get(`${API_URL}/enrollment-dates/`)
+        ]);
+        setDepartments(departmentsResponse.data);
+        setCitizenships(citizenshipsResponse.data);
+        setEnrollmentDates(datesResponse.data);
       } catch (err) {
-        setError('Ошибка загрузки кафедр');
+        setError(getErrorText(err, 'Ошибка загрузки списков для фильтров'));
       }
     };
-    loadDepartments();
+    loadLists();
   }, []);
 
-  // Загрузка программ при изменении выбранных кафедр
-    useEffect(() => {
-      const loadPrograms = async () => {
-        if (filters.current_departments.length > 0) {
-          try {
-            const response = await axios.get('http://localhost:8000/api/programs/', {
-              params: {
-                department_id: filters.current_departments.join(',')
-              }
-            });
-            setPrograms(response.data);
-          } catch (err) {
-            setError('Ошибка загрузки направлений');
-          }
-        } else {
-          setPrograms([]);
+  // Загрузка направлений при изменении выбранных кафедр
+  useEffect(() => {
+    // Если кафедры сменились раньше, чем пришёл ответ, старый ответ не нужен
+    let outdated = false;
+
+    const loadPrograms = async () => {
+      let available = [];
+      if (filters.current_departments.length > 0) {
+        try {
+          const response = await axios.get(`${API_URL}/programs/`, {
+            params: { department_id: filters.current_departments.join(',') }
+          });
+          available = response.data.filter(program => program.name && program.name.trim() !== '');
+        } catch (err) {
+          if (!outdated) setError(getErrorText(err, 'Ошибка загрузки направлений'));
+          return;
         }
-      };
-      loadPrograms();
-    }, [filters.current_departments]);
+      }
+      if (outdated) return;
+
+      setPrograms(available);
+      // Убираем выбранные направления, которых больше нет на экране
+      const availableIds = available.map(program => String(program.id));
+      setFilters(prev => {
+        const kept = prev.current_programs.filter(id => availableIds.includes(id));
+        return kept.length === prev.current_programs.length ? prev : { ...prev, current_programs: kept };
+      });
+    };
+    loadPrograms();
+
+    return () => { outdated = true; };
+  }, [filters.current_departments]);
+
+  // Загрузка студентов при открытии страницы и при каждом изменении фильтров
+  useEffect(() => {
+    let outdated = false;
+
+    const loadStudents = async () => {
+      setLoading(true);
+      try {
+        // Массивы превращаем в строки через запятую, пустые фильтры не отправляем
+        const params = {};
+        Object.entries(filters).forEach(([key, value]) => {
+          const text = Array.isArray(value) ? value.join(',') : value;
+          if (text !== '') params[key] = text;
+        });
+
+        const response = await axios.get(`${API_URL}/students/`, { params });
+        if (outdated) return;
+        setStudents(response.data);
+        setError('');
+      } catch (err) {
+        if (outdated) return;
+        setStudents([]);
+        setError(getErrorText(err, 'Не удалось загрузить студентов'));
+      }
+      setLoading(false);
+    };
+    loadStudents();
+
+    return () => { outdated = true; };
+  }, [filters]);
 
   const handleFilterChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -73,367 +181,183 @@ function App() {
     }
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    setError('');
-
-    try {
-      // Преобразуем массивы в строки для GET-параметров
-      const params = {
-        ...filters,
-        current_departments: filters.current_departments.join(','),
-        current_programs: filters.current_programs.join(','),
-        courses: filters.courses.join(','),
-        education_types: filters.education_types.join(','),
-        admission_bases: filters.admission_bases.join(','),
-        statuses: filters.statuses.join(','),
-        expulsion_reasons: filters.expulsion_reasons.join(','),
-      };
-
-      // Удаляем пустые параметры
-      Object.keys(params).forEach(key => {
-        if (params[key] === '' || params[key] === []) {
-          delete params[key];
-        }
-      });
-
-      const response = await axios.get('http://localhost:8000/api/students/', { params });
-      setStudents(response.data);
-    } catch (err) {
-      setError(err.response?.data?.error || 'Произошла ошибка');
-      setStudents([]);
-    } finally {
-      setLoading(false);
-    }
+  const handleDateChange = (name, value) => {
+    setFilters(prev => ({ ...prev, [name]: value }));
   };
 
-  const resetFilters = () => {
-    setFilters({
-      enrollment_date: '',
-      current_departments: [],
-      current_programs: [],
-      courses: [],
-      citizenship: '',
-      education_types: [],
-      admission_bases: [],
-      start_date: '',
-      end_date: '',
-    });
-    setStudents([]);
-    setError('');
-  };
+  const resetFilters = () => setFilters(EMPTY_FILTERS);
 
   return (
-    <div className="container">
-      <h1>Информационная система университета</h1>
+    <div className="page">
+      <header className="page-header">
+        <h1>Информационная система университета</h1>
+      </header>
 
-      <form onSubmit={handleSubmit} className="filter-form">
-        {/* Блок дат */}
-        <div className="filter-section">
-          <h3>Даты</h3>
-          <div className="form-row">
-            <div className="form-group">
-              <label>Конкретная дата зачисления:</label>
-              <input
-                type="date"
-                name="enrollment_date"
-                value={filters.enrollment_date}
+      <main className="layout">
+        <aside className="filters" aria-label="Фильтры">
+          <div className="filters-body">
+            <CheckboxGroup
+              title="Кафедра"
+              name="current_departments"
+              options={departments.map(dept => ({ value: String(dept.id), label: dept.name }))}
+              selected={filters.current_departments}
+              onChange={handleFilterChange}
+            />
+
+            {programs.length > 0 && (
+              <CheckboxGroup
+                title="Направление"
+                name="current_programs"
+                options={programs.map(prog => ({ value: String(prog.id), label: prog.name }))}
+                selected={filters.current_programs}
                 onChange={handleFilterChange}
               />
-            </div>
-            <div className="form-group">
-              <label>Период зачисления:</label>
-              <div className="date-range">
-                <input
-                  type="date"
-                  name="start_date"
-                  value={filters.start_date}
-                  onChange={handleFilterChange}
-                  placeholder="С"
-                />
-                <input
-                  type="date"
-                  name="end_date"
-                  value={filters.end_date}
-                  onChange={handleFilterChange}
-                  placeholder="По"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
+            )}
 
-        {/* Блок кафедр и программ */}
-        <div className="filter-section">
-          <h3>Кафедры и направления</h3>
-          <div className="form-row">
-            <div className="form-group">
-              <label>Кафедры:</label>
-              <div className="checkbox-group">
-                {departments.map(dept => (
-                  <label key={dept.id}>
-                    <input
-                      type="checkbox"
-                      name="current_departments"
-                      value={dept.id}
-                      checked={filters.current_departments.includes(String(dept.id))}
-                      onChange={handleFilterChange}
-                    />
-                    {dept.name}
-                  </label>
-                ))}
-              </div>
-            </div>
-            <div className="checkbox-group">
-              {programs.filter(prog => prog.name && prog.name.trim() !== "").map(prog => (
-                <label key={prog.id}>
-                  <input
-                    type="checkbox"
-                    name="current_programs"
-                    value={prog.id}
-                    checked={filters.current_programs.includes(String(prog.id))}
-                    onChange={handleFilterChange}
-                    disabled={filters.current_departments.length === 0}
-                  />
-                  {prog.name}
-                </label>
-              ))}
-            </div>
-          </div>
-        </div>
+            <CheckboxGroup
+              title="Статус"
+              name="statuses"
+              options={STATUSES}
+              selected={filters.statuses}
+              onChange={handleFilterChange}
+            />
 
-        {/* Блок курсов и гражданства */}
-        <div className="filter-section">
-          <h3>Курсы и гражданство</h3>
-          <div className="form-row">
-            <div className="form-group">
-              <label>Курсы:</label>
-              <div className="checkbox-group">
-                {[1, 2, 3, 4, 5, 6].map(course => (
-                  <label key={course}>
-                    <input
-                      type="checkbox"
-                      name="courses"
-                      value={course}
-                      checked={filters.courses.includes(String(course))}
-                      onChange={handleFilterChange}
-                    />
-                    {course}
-                  </label>
-                ))}
-              </div>
-            </div>
-            <div className="form-group">
-              <label>Гражданство:</label>
-              <input
-                type="text"
+            <CheckboxGroup
+              title="Курс"
+              name="courses"
+              options={COURSES}
+              selected={filters.courses}
+              onChange={handleFilterChange}
+              inline
+            />
+
+            <div className="filter-group">
+              <label className="field-label" htmlFor="citizenship">Гражданство</label>
+              <select
+                id="citizenship"
                 name="citizenship"
                 value={filters.citizenship}
                 onChange={handleFilterChange}
-                placeholder="Введите гражданство"
+              >
+                <option value="">Любое</option>
+                {citizenships.map(country => (
+                  <option key={country} value={country}>{country}</option>
+                ))}
+              </select>
+            </div>
+
+            <CheckboxGroup
+              title="Тип обучения"
+              name="education_types"
+              options={EDUCATION_TYPES}
+              selected={filters.education_types}
+              onChange={handleFilterChange}
+              inline
+            />
+
+            <CheckboxGroup
+              title="Основание поступления"
+              name="admission_bases"
+              options={ADMISSION_BASES}
+              selected={filters.admission_bases}
+              onChange={handleFilterChange}
+            />
+
+            <div className="filter-group">
+              <span className="field-label">Дата зачисления</span>
+              <DateField
+                label="Дата зачисления"
+                value={filters.enrollment_date}
+                onChange={value => handleDateChange('enrollment_date', value)}
+                markedDates={enrollmentDates}
               />
             </div>
-          </div>
-        </div>
 
-        {/* Блок типа обучения и основания поступления */}
-        <div className="filter-section">
-          <h3>Тип обучения и основание поступления</h3>
-          <div className="form-row">
-            <div className="form-group">
-              <label>Тип обучения:</label>
-              <div className="checkbox-group">
-                <label>
-                  <input
-                    type="checkbox"
-                    name="education_types"
-                    value="budget"
-                    checked={filters.education_types.includes('budget')}
-                    onChange={handleFilterChange}
-                  />
-                  Бюджет
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    name="education_types"
-                    value="contract"
-                    checked={filters.education_types.includes('contract')}
-                    onChange={handleFilterChange}
-                  />
-                  Контракт
-                </label>
+            <fieldset className="filter-group">
+              <legend>Период зачисления</legend>
+              <div className="date-range">
+                <DateField
+                  label="Начало периода"
+                  placeholder="С какой даты"
+                  value={filters.start_date}
+                  onChange={value => handleDateChange('start_date', value)}
+                  markedDates={enrollmentDates}
+                />
+                <DateField
+                  label="Конец периода"
+                  placeholder="По какую дату"
+                  value={filters.end_date}
+                  onChange={value => handleDateChange('end_date', value)}
+                  markedDates={enrollmentDates}
+                />
               </div>
+            </fieldset>
+
+            <CheckboxGroup
+              title="Причина отчисления"
+              name="expulsion_reasons"
+              options={EXPULSION_REASONS}
+              selected={filters.expulsion_reasons}
+              onChange={handleFilterChange}
+            />
+          </div>
+
+          <div className="form-actions">
+            <button type="button" className="btn" onClick={resetFilters}>
+              Сбросить фильтры
+            </button>
+          </div>
+        </aside>
+
+        <section className="results">
+          {error && <div className="error" role="alert">{error}</div>}
+
+          <h2 aria-live="polite">
+            {loading && students.length === 0
+              ? 'Загрузка...'
+              : `${students.length} ${pluralizeStudents(students.length)}`}
+          </h2>
+
+          {students.length > 0 ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ФИО</th>
+                    <th>Статус</th>
+                    <th>Курс</th>
+                    <th>Кафедра</th>
+                    <th>Направление</th>
+                    <th>Тип обучения</th>
+                    <th>Основание</th>
+                    <th>Гражданство</th>
+                    <th>Зачислен</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {students.map(student => (
+                    <tr key={student.id}>
+                      <td className="cell-name">{student.last_name} {student.first_name} {student.middle_name}</td>
+                      <td><span className={`status status-${student.status}`}>{student.status_display}</span></td>
+                      <td className="cell-number">{student.course ?? '—'}</td>
+                      <td>{student.current_department?.name || 'Не указано'}</td>
+                      <td>{student.current_program?.name || 'Не указано'}</td>
+                      <td>{student.education_type_display}</td>
+                      <td>{student.admission_basis_display}</td>
+                      <td>{student.citizenship}</td>
+                      <td className="cell-number">{formatDate(student.enrollment_date)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <div className="form-group">
-              <label>Основание поступления:</label>
-              <div className="checkbox-group">
-                <label>
-                  <input
-                    type="checkbox"
-                    name="admission_bases"
-                    value="general"
-                    checked={filters.admission_bases.includes('general')}
-                    onChange={handleFilterChange}
-                  />
-                  Общий конкурс
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    name="admission_bases"
-                    value="target"
-                    checked={filters.admission_bases.includes('target')}
-                    onChange={handleFilterChange}
-                  />
-                  Целевое
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    name="admission_bases"
-                    value="quota"
-                    checked={filters.admission_bases.includes('quota')}
-                    onChange={handleFilterChange}
-                  />
-                  Квота
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="filter-section">
-          <h3>Статус студента</h3>
-          <div className="checkbox-group">
-            <label>
-              <input
-                type="checkbox"
-                name="statuses"
-                value="active"
-                checked={filters.statuses.includes('active')}
-                onChange={handleFilterChange}
-              />
-              Обучается
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="statuses"
-                value="academic"
-                checked={filters.statuses.includes('academic')}
-                onChange={handleFilterChange}
-              />
-              В академе
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="statuses"
-                value="graduated"
-                checked={filters.statuses.includes('graduated')}
-                onChange={handleFilterChange}
-              />
-              Выпускники
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="statuses"
-                value="expelled"
-                checked={filters.statuses.includes('expelled')}
-                onChange={handleFilterChange}
-              />
-              Отчисленные
-            </label>
-          </div>
-        </div>
-
-        <div className="filter-section">
-          <h3>Причина отчисления (если применимо)</h3>
-          <div className="checkbox-group">
-            <label>
-              <input
-                type="checkbox"
-                name="expulsion_reasons"
-                value="own_desire"
-                checked={filters.expulsion_reasons.includes('own_desire')}
-                onChange={handleFilterChange}
-              />
-              По собственному желанию
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="expulsion_reasons"
-                value="transfer"
-                checked={filters.expulsion_reasons.includes('transfer')}
-                onChange={handleFilterChange}
-              />
-              По переводу
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="expulsion_reasons"
-                value="academic_failure"
-                checked={filters.expulsion_reasons.includes('academic_failure')}
-                onChange={handleFilterChange}
-              />
-              За неуспеваемость
-            </label>
-          </div>
-        </div>
-
-        <div className="form-actions">
-          <button type="submit" className="btn" disabled={loading}>
-            {loading ? 'Загрузка...' : 'Применить фильтры'}
-          </button>
-          <button type="button" className="btn btn-secondary" onClick={resetFilters}>
-            Сбросить фильтры
-          </button>
-        </div>
-      </form>
-
-      {error && <div className="error">{error}</div>}
-
-      <div className="results">
-        <h2>Результаты ({students.length} студентов)</h2>
-
-        {students.length > 0 ? (
-          <table>
-            <thead>
-              <tr>
-                <th>ФИО</th>
-                <th>Кафедра</th>
-                <th>Направление</th>
-                <th>Курс</th>
-                <th>Тип обучения</th>
-                <th>Основание</th>
-                <th>Гражданство</th>
-                <th>Дата зачисления</th>
-              </tr>
-            </thead>
-            <tbody>
-              {students.map(student => (
-                <tr key={student.id}>
-                  <td>{student.last_name} {student.first_name} {student.middle_name}</td>
-                  <td>{student.current_department?.name || 'Не указано'}</td>
-                  <td>{student.current_program?.name || 'Не указано'}</td>
-                  <td>{student.course}</td>
-                  <td>{student.education_type_display}</td>
-                  <td>{student.admission_basis_display}</td>
-                  <td>{student.citizenship}</td>
-                  <td>{student.enrollment_date}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          !loading && <p>Нет данных для отображения. Примените фильтры.</p>
-        )}
-      </div>
+          ) : (
+            !loading && !error && (
+              <p className="empty">Никого не нашлось. Уберите часть фильтров.</p>
+            )
+          )}
+        </section>
+      </main>
     </div>
   );
 }

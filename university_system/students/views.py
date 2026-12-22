@@ -1,7 +1,9 @@
 from rest_framework import generics
+from rest_framework.response import Response
+from rest_framework.views import APIView
 from .models import Student, Department, Program
 from .serializers import StudentSerializer, DepartmentSerializer, ProgramSerializer
-from django.db.models import Q
+from django.db.models import Count, Q
 from datetime import datetime
 
 
@@ -55,11 +57,18 @@ class StudentListView(generics.ListAPIView):
             except ValueError:
                 pass
 
-        if 'start_date' in params and 'end_date' in params:
+        # Начало и конец периода работают и вместе, и по отдельности
+        if 'start_date' in params:
             try:
                 start = datetime.strptime(params['start_date'], '%Y-%m-%d').date()
+                main_filter &= Q(enrollment_date__gte=start)
+            except ValueError:
+                pass
+
+        if 'end_date' in params:
+            try:
                 end = datetime.strptime(params['end_date'], '%Y-%m-%d').date()
-                main_filter &= Q(enrollment_date__range=[start, end])
+                main_filter &= Q(enrollment_date__lte=end)
             except ValueError:
                 pass
 
@@ -81,12 +90,44 @@ class StudentListView(generics.ListAPIView):
             bases = params['admission_bases'].split(',')
             main_filter &= Q(admission_basis__in=bases)
 
+        # Фильтрация по гражданству
+        if 'citizenship' in params:
+            main_filter &= Q(citizenship=params['citizenship'])
+
+        # Фильтрация по курсу
+        if 'courses' in params:
+            courses = params['courses'].split(',')
+            main_filter &= Q(course__in=courses)
+
         # Фильтрация по нахождению в академе
         if 'in_academic' in params:
             if params['in_academic'].lower() == 'true':
                 main_filter &= Q(status='academic')
 
         return queryset.filter(main_filter).order_by('last_name', 'first_name')
+
+
+class CitizenshipListView(APIView):
+    # Список стран, которые есть у студентов в базе, без повторов
+    def get(self, request):
+        citizenships = (
+            Student.objects.exclude(citizenship='')
+            .order_by('citizenship')
+            .values_list('citizenship', flat=True)
+            .distinct()
+        )
+        return Response(list(citizenships))
+
+
+class EnrollmentDateListView(APIView):
+    # Даты, когда кого-то зачислили, и сколько студентов в каждую: нужны календарю
+    def get(self, request):
+        dates = (
+            Student.objects.order_by('enrollment_date')
+            .values('enrollment_date')
+            .annotate(count=Count('id'))
+        )
+        return Response({str(row['enrollment_date']): row['count'] for row in dates})
 
 
 class DepartmentListView(generics.ListAPIView):

@@ -221,6 +221,10 @@ def create_random_students(num_students=50):
                 'status': random.choice(statuses),
             }
 
+            # Курс есть только у тех, кто сейчас учится
+            if student_data['status'] in ('active', 'academic'):
+                student_data['course'] = random.randint(1, 4)
+
             # Для отчисленных студентов
             if student_data['status'] == 'expelled':
                 student_data['expulsion_date'] = fake.date_between_dates(

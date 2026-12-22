@@ -76,6 +76,8 @@ class Student(models.Model):
     current_program = models.ForeignKey(Program, on_delete=models.SET_NULL, null=True,
                                       related_name='current_students', verbose_name="Текущая программа")
 
+    course = models.PositiveSmallIntegerField(null=True, blank=True, verbose_name="Курс")
+
     # Информация о зачислении
     enrollment_date = models.DateField(verbose_name="Дата зачисления")
     initial_department = models.ForeignKey(Department, on_delete=models.SET_NULL, null=True,
